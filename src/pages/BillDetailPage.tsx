@@ -58,6 +58,7 @@ import {
   submitBillTx,
   updateDraftBillRates,
 } from '../lib/firestoreOps';
+import { isPermissionDeniedError, logFirestoreError, OperationType } from '../lib/firestoreError';
 import {
   calcPercentageAmount,
   formatPaisaInput,
@@ -66,6 +67,7 @@ import {
 } from '../lib/money';
 import {
   canApproveRejectCancelBill,
+  canCancelBill,
   canCreateDraftBill,
   canDeleteBill,
   canEditDeleteApprovedSpending,
@@ -112,7 +114,7 @@ export function BillDetailPage() {
   const { billId } = useParams<{ billId: string }>();
   const location = useLocation();
   const navigate = useNavigate();
-  const { userDoc, isSuperAdmin } = useAuth();
+  const { firebaseUser, userDoc, isSuperAdmin } = useAuth();
   const {
     selectedFy,
     officeSettings,
@@ -210,7 +212,18 @@ export function BillDetailPage() {
     canEditDeleteApprovedSpending(permCtx);
 
   const effectiveActor =
-    actorSnapshot || (userDoc ? { uid: userDoc.id, name: userDoc.name } : null);
+    actorSnapshot ||
+    (userDoc
+      ? { uid: userDoc.id, name: userDoc.name }
+      : firebaseUser
+      ? {
+          uid: firebaseUser.uid,
+          name: firebaseUser.displayName || firebaseUser.email || firebaseUser.uid,
+        }
+      : null);
+
+  const canCancelThisBill =
+    Boolean(firebaseUser && effectiveActor) && canCancelBill(permCtx, Boolean(firebaseUser));
 
   const canModifyDraft = (b: BillDoc) =>
     !isSuperAdmin &&
@@ -772,14 +785,22 @@ export function BillDetailPage() {
       pushToast('success', `বিল নং ${bill.billNo} অনুমোদিত হয়েছে ও বাজেট থেকে কর্তন হয়েছে।`);
       refreshFallbackIfNeeded();
     } catch (err) {
-      pushToast('error', err instanceof Error ? err.message : 'বিল অনুমোদন করা যায়নি।');
+      logFirestoreError(err, OperationType.UPDATE, `bills/${bill.id}`);
+      const fallbackMsg = isPermissionDeniedError(err)
+        ? 'অনুমতির অভাবে বিল অনুমোদন করা যায়নি। অনুগ্রহ করে নিশ্চিত করুন আপনার অ্যাকাউন্টে এই দপ্তরের DDO ভূমিকা সক্রিয় আছে।'
+        : err instanceof Error
+        ? err.message
+        : 'বিল অনুমোদন করা যায়নি।';
+      pushToast('error', fallbackMsg);
     } finally {
       setActing(false);
     }
   };
 
   const handleConfirmReasonAction = async () => {
-    if (!userDoc || !effectiveActor || !isDdo || !bill || !reasonMode) return;
+    if (!effectiveActor || !bill || !reasonMode) return;
+    if (reasonMode === 'reject' && (!userDoc || !isDdo)) return;
+    if (reasonMode === 'cancel' && !canCancelThisBill) return;
     if (!isOnline) {
       pushToast('error', 'এই কাজটি করতে ইন্টারনেট সংযোগ প্রয়োজন।');
       return;
@@ -807,7 +828,15 @@ export function BillDetailPage() {
       setReasonText('');
       refreshFallbackIfNeeded();
     } catch (err) {
-      pushToast('error', err instanceof Error ? err.message : 'কার্যক্রম ব্যর্থ হয়েছে।');
+      logFirestoreError(err, OperationType.UPDATE, `bills/${bill.id}`);
+      const msg = isPermissionDeniedError(err)
+        ? reasonMode === 'reject'
+          ? 'অনুমতির অভাবে বিল প্রত্যাখ্যান করা যায়নি। অনুগ্রহ করে নিশ্চিত করুন আপনার অ্যাকাউন্টে এই দপ্তরের DDO ভূমিকা সক্রিয় আছে।'
+          : 'অনুমতির অভাবে বিল বাতিল করা যায়নি। অনুগ্রহ করে নিশ্চিত করুন সর্বশেষ firestore.rules প্রকাশ (deploy) করা হয়েছে।'
+        : err instanceof Error
+        ? err.message
+        : 'কার্যক্রম ব্যর্থ হয়েছে।';
+      pushToast('error', msg);
     } finally {
       setActing(false);
     }
@@ -1191,7 +1220,7 @@ export function BillDetailPage() {
                     <span>অনুমোদিত বিল অপরিবর্তনীয় (Immutable)</span>
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
-                    {isDdo && (
+                    {canCancelThisBill && (
                       <button
                         type="button"
                         disabled={acting || !isOnline}

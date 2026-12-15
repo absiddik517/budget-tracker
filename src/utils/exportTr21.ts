@@ -8,11 +8,13 @@ import {
   BorderStyle,
   Document,
   LeaderType,
+  LineRuleType,
   Packer,
   PageBreak,
   Paragraph,
   Table,
   TableCell,
+  TableLayoutType,
   TableRow,
   TabStopType,
   TextRun,
@@ -21,6 +23,7 @@ import {
   VerticalMergeType,
   WidthType,
   type IBorderOptions,
+  type ITableBordersOptions,
   type ITableCellBorders,
   type TableVerticalAlign,
 } from 'docx';
@@ -69,6 +72,7 @@ export async function exportTr21Pdf(
     'width: 794px',
     'background: #ffffff',
     'color: #000000',
+    'color-scheme: light',
     'z-index: -1',
     'pointer-events: none',
   ].join(';');
@@ -77,6 +81,9 @@ export async function exportTr21Pdf(
 
   try {
     host.innerHTML = renderToStaticMarkup(React.createElement(BillForm, { data }));
+    if ('fonts' in document) {
+      await document.fonts.ready;
+    }
     await waitAnimationFrames(2);
 
     const pageNodes = Array.from(host.querySelectorAll('.tr21-page')) as HTMLElement[];
@@ -108,10 +115,10 @@ export async function exportTr21Pdf(
           pdf.addPage('a4', 'portrait');
         }
         isFirstPdfPage = false;
-        const imgData = canvas.toDataURL('image/jpeg', 0.95);
+        const imgData = canvas.toDataURL('image/png');
         pdf.addImage(
           imgData,
-          'JPEG',
+          'PNG',
           0,
           0,
           pageWidthMm,
@@ -140,8 +147,8 @@ export async function exportTr21Pdf(
           isFirstPdfPage = false;
           const sliceMm = (chunkH * pageWidthMm) / canvas.width;
           pdf.addImage(
-            sliceCanvas.toDataURL('image/jpeg', 0.95),
-            'JPEG',
+            sliceCanvas.toDataURL('image/png'),
+            'PNG',
             0,
             0,
             pageWidthMm,
@@ -261,13 +268,23 @@ export async function printTr21Form(
 const FONT_BN = 'NikoshBAN';
 let activeDocFont = FONT_BN;
 let activeFontScale = 1;
+const PAGE_WIDTH_DXA = 11906; // A4 Portrait 210mm
+const PAGE_HEIGHT_DXA = 16838; // A4 Portrait 297mm
 const CELL_BORDER: IBorderOptions = { style: BorderStyle.SINGLE, size: 6, color: '000000' };
-const NO_BORDER: IBorderOptions = { style: BorderStyle.NONE, size: 0, color: 'FFFFFF' };
+const NO_BORDER: IBorderOptions = { style: BorderStyle.NONE, size: 0, color: 'auto' };
 const ALL_BORDERS: ITableCellBorders = {
   top: CELL_BORDER,
   bottom: CELL_BORDER,
   left: CELL_BORDER,
   right: CELL_BORDER,
+};
+const ALL_TABLE_BORDERS: ITableBordersOptions = {
+  top: CELL_BORDER,
+  bottom: CELL_BORDER,
+  left: CELL_BORDER,
+  right: CELL_BORDER,
+  insideHorizontal: CELL_BORDER,
+  insideVertical: CELL_BORDER,
 };
 const NO_BORDERS: ITableCellBorders = {
   top: NO_BORDER,
@@ -275,6 +292,31 @@ const NO_BORDERS: ITableCellBorders = {
   left: NO_BORDER,
   right: NO_BORDER,
 };
+const NO_TABLE_BORDERS: ITableBordersOptions = {
+  top: NO_BORDER,
+  bottom: NO_BORDER,
+  left: NO_BORDER,
+  right: NO_BORDER,
+  insideHorizontal: NO_BORDER,
+  insideVertical: NO_BORDER,
+};
+const ZERO_TABLE_MARGINS = { top: 0, bottom: 0, left: 0, right: 0 };
+
+function scaleWidths(weights: number[], targetTotal: number): number[] {
+  const sum = weights.reduce((acc, w) => acc + w, 0);
+  if (sum <= 0 || weights.length === 0) return weights;
+  const scaled = weights.map((w) => Math.max(1, Math.round((w / sum) * targetTotal)));
+  const scaledSum = scaled.reduce((acc, w) => acc + w, 0);
+  const diff = targetTotal - scaledSum;
+  if (diff !== 0) {
+    let maxIdx = 0;
+    for (let i = 1; i < scaled.length; i++) {
+      if (scaled[i] > scaled[maxIdx]) maxIdx = i;
+    }
+    scaled[maxIdx] = Math.max(1, scaled[maxIdx] + diff);
+  }
+  return scaled;
+}
 
 function bnRun(
   text: string,
@@ -326,6 +368,13 @@ function bnPara(
   });
 }
 
+function tableSeparatorPara(lineTwips = 80): Paragraph {
+  return new Paragraph({
+    spacing: { before: 0, after: 0, line: lineTwips, lineRule: LineRuleType.EXACT },
+    children: [new TextRun({ text: '', size: 4 })],
+  });
+}
+
 function borderedCell(
   children: Paragraph[],
   opts?: {
@@ -353,10 +402,14 @@ function borderedCell(
   });
 }
 
-function plainCell(children: Paragraph[], width?: number): TableCell {
+function plainCell(
+  children: Paragraph[],
+  width?: number,
+  borders?: Partial<ITableCellBorders>
+): TableCell {
   return new TableCell({
     width: width ? { size: width, type: WidthType.DXA } : undefined,
-    borders: NO_BORDERS,
+    borders: { ...NO_BORDERS, ...(borders || {}) },
     margins: { top: 20, bottom: 20, left: 20, right: 20 },
     children,
   });
@@ -369,6 +422,12 @@ export async function exportTr21Docx(
   activeDocFont = data.fontFamily || FONT_BN;
   activeFontScale = (data.fontSize && Number.isFinite(data.fontSize) ? data.fontSize : 11) / 11;
   try {
+  const marginTopDxa = Math.round((data.margins?.top ?? DEFAULT_TR21_MARGINS.top) * 1440);
+  const marginRightDxa = Math.round((data.margins?.right ?? DEFAULT_TR21_MARGINS.right) * 1440);
+  const marginBottomDxa = Math.round((data.margins?.bottom ?? DEFAULT_TR21_MARGINS.bottom) * 1440);
+  const marginLeftDxa = Math.round((data.margins?.left ?? DEFAULT_TR21_MARGINS.left) * 1440);
+  const usableWidth = Math.max(5400, PAGE_WIDTH_DXA - marginLeftDxa - marginRightDxa);
+
   const docChildren: Array<Paragraph | Table> = [];
 
   if (data.isDraft) {
@@ -406,10 +465,15 @@ export async function exportTr21Docx(
     );
   }
 
+  const [hdrW0, hdrW1, hdrW2] = scaleWidths([2400, 5600, 2700], usableWidth);
   docChildren.push(
     new Table({
-      width: { size: 10700, type: WidthType.DXA },
-      borders: NO_BORDERS,
+      width: { size: usableWidth, type: WidthType.DXA },
+      columnWidths: [hdrW0, hdrW1, hdrW2],
+      layout: TableLayoutType.FIXED,
+      indent: { size: 0, type: WidthType.DXA },
+      margins: ZERO_TABLE_MARGINS,
+      borders: NO_TABLE_BORDERS,
       rows: [
         new TableRow({
           children: [
@@ -418,9 +482,9 @@ export async function exportTr21Docx(
                 bnPara('টি.আর ফরম নং ২১', { size: 18, spaceAfter: 10 }),
                 bnPara('(এস, আর ১৮৩ দ্রষ্টব্য)', { size: 18, spaceAfter: 0 }),
               ],
-              2400
+              hdrW0
             ),
-            plainCell(centerHeaderParas, 5600),
+            plainCell(centerHeaderParas, hdrW1),
             plainCell(
               [
                 bnPara(
@@ -428,7 +492,7 @@ export async function exportTr21Docx(
                   { align: AlignmentType.RIGHT, bold: true, size: 18, spaceAfter: 0 }
                 ),
               ],
-              2700
+              hdrW2
             ),
           ],
         }),
@@ -436,14 +500,27 @@ export async function exportTr21Docx(
     })
   );
 
+  docChildren.push(tableSeparatorPara(80));
+
   // [P1-S2] Grouped Code Boxes (1 - 4 - 4 - 4) + Token / Voucher / Dates
+  const rawCodeColWeights: number[] = [1950];
+  data.institutionalCodeGroups.forEach((group, gIdx) => {
+    if (gIdx > 0) rawCodeColWeights.push(240);
+    group.forEach(() => rawCodeColWeights.push(340));
+  });
+  const fixedCodeWidth = rawCodeColWeights.reduce((acc, w) => acc + w, 0);
+  const trailingCodeWeight = Math.max(800, 10700 - fixedCodeWidth);
+  const codeColWidths = scaleWidths([...rawCodeColWeights, trailingCodeWeight], usableWidth);
+
+  let codeColCursor = 0;
+  const nextCodeWidth = () => codeColWidths[codeColCursor++];
   const codeRowCells: TableCell[] = [
-    plainCell([bnPara('কোড নং', { size: 20, spaceAfter: 0 })], 1950),
+    plainCell([bnPara('কোড নং', { size: 20, spaceAfter: 0 })], nextCodeWidth()),
   ];
   data.institutionalCodeGroups.forEach((group, gIdx) => {
     if (gIdx > 0) {
       codeRowCells.push(
-        plainCell([bnPara('-', { align: AlignmentType.CENTER, bold: true, size: 20, spaceAfter: 0 })], 240)
+        plainCell([bnPara('-', { align: AlignmentType.CENTER, bold: true, size: 20, spaceAfter: 0 })], nextCodeWidth())
       );
     }
     group.forEach((digit) => {
@@ -451,7 +528,7 @@ export async function exportTr21Docx(
         borderedCell(
           [bnPara(digit, { align: AlignmentType.CENTER, size: 20, spaceAfter: 0 })],
           {
-            width: 340,
+            width: nextCodeWidth(),
             vAlign: VerticalAlign.CENTER,
             margins: { top: 30, bottom: 30, left: 20, right: 20 },
           }
@@ -459,20 +536,31 @@ export async function exportTr21Docx(
       );
     });
   });
-  codeRowCells.push(plainCell([bnPara('', { spaceAfter: 0 })], 3610));
+  codeRowCells.push(plainCell([bnPara('', { spaceAfter: 0 })], nextCodeWidth()));
 
   docChildren.push(
     new Table({
-      width: { size: 10700, type: WidthType.DXA },
-      borders: NO_BORDERS,
+      width: { size: usableWidth, type: WidthType.DXA },
+      columnWidths: codeColWidths,
+      layout: TableLayoutType.FIXED,
+      indent: { size: 0, type: WidthType.DXA },
+      margins: ZERO_TABLE_MARGINS,
+      borders: NO_TABLE_BORDERS,
       rows: [new TableRow({ children: codeRowCells })],
     })
   );
 
+  docChildren.push(tableSeparatorPara(80));
+
+  const [tokW0, tokW1, tokW2, tokW3] = scaleWidths([2850, 2350, 2900, 2600], usableWidth);
   docChildren.push(
     new Table({
-      width: { size: 10700, type: WidthType.DXA },
-      borders: NO_BORDERS,
+      width: { size: usableWidth, type: WidthType.DXA },
+      columnWidths: [tokW0, tokW1, tokW2, tokW3],
+      layout: TableLayoutType.FIXED,
+      indent: { size: 0, type: WidthType.DXA },
+      margins: ZERO_TABLE_MARGINS,
+      borders: NO_TABLE_BORDERS,
       rows: [
         new TableRow({
           children: [
@@ -489,9 +577,9 @@ export async function exportTr21Docx(
                   ],
                 }),
               ],
-              2850
+              tokW0
             ),
-            plainCell([bnPara('তারিখ: ................', { size: 20, spaceAfter: 30 })], 2350),
+            plainCell([bnPara('তারিখ: ................', { size: 20, spaceAfter: 30 })], tokW1),
             plainCell(
               [
                 new Paragraph({
@@ -505,7 +593,7 @@ export async function exportTr21Docx(
                   ],
                 }),
               ],
-              2900
+              tokW2
             ),
             plainCell(
               [
@@ -520,7 +608,7 @@ export async function exportTr21Docx(
                   ],
                 }),
               ],
-              2600
+              tokW3
             ),
           ],
         }),
@@ -528,11 +616,10 @@ export async function exportTr21Docx(
     })
   );
 
+  docChildren.push(tableSeparatorPara(80));
+
   // [P1-S3] Main Table (অর্থনৈতিক কোড | বিবরণ | পরিমাণ (টাকা | পয়সা))
-  const C1 = 1850;
-  const C2 = 5750;
-  const C3 = 2150;
-  const C4 = 950;
+  const [C1, C2, C3, C4] = scaleWidths([1850, 5750, 2150, 950], usableWidth);
 
   const supplierParts: string[] = [];
   if (data.supplier?.name?.trim()) supplierParts.push(`সরবরাহকারী: ${data.supplier.name.trim()}`);
@@ -649,7 +736,7 @@ export async function exportTr21Docx(
                 tabStops: [
                   {
                     type: TabStopType.RIGHT,
-                    position: 5420,
+                    position: Math.max(1200, C2 - 330),
                     leader: LeaderType.DOT,
                   },
                 ],
@@ -734,7 +821,7 @@ export async function exportTr21Docx(
     new TableRow({
       children: [
         borderedCell([bnPara('কর্তন ও পরিশোধ', { bold: true, size: 20, spaceAfter: 0 })], {
-          width: 10700,
+          width: usableWidth,
           columnSpan: 4,
         }),
       ],
@@ -803,7 +890,7 @@ export async function exportTr21Docx(
     new TableRow({
       children: [
         borderedCell([bnPara(`নেট বিল (কথায়): ${data.netPayableInWords}।`, { size: 20, spaceAfter: 0 })], {
-          width: 10700,
+          width: usableWidth,
           columnSpan: 4,
         }),
       ],
@@ -812,7 +899,12 @@ export async function exportTr21Docx(
 
   docChildren.push(
     new Table({
-      width: { size: 10700, type: WidthType.DXA },
+      width: { size: usableWidth, type: WidthType.DXA },
+      columnWidths: [C1, C2, C3, C4],
+      layout: TableLayoutType.FIXED,
+      indent: { size: 0, type: WidthType.DXA },
+      margins: ZERO_TABLE_MARGINS,
+      borders: ALL_TABLE_BORDERS,
       rows: mainRows,
     })
   );
@@ -867,24 +959,37 @@ export async function exportTr21Docx(
   pushClauseParagraphs(data.page1Clauses, 35);
 
   // Page 1 Footer
+  const [ftrW0, ftrW1] = scaleWidths([8000, 2700], usableWidth);
+  const footerBorders: ITableBordersOptions = {
+    top: CELL_BORDER,
+    bottom: NO_BORDER,
+    left: NO_BORDER,
+    right: NO_BORDER,
+    insideHorizontal: NO_BORDER,
+    insideVertical: NO_BORDER,
+  };
+  const footerCellBorders: Partial<ITableCellBorders> = {
+    top: CELL_BORDER,
+    bottom: NO_BORDER,
+    left: NO_BORDER,
+    right: NO_BORDER,
+  };
   docChildren.push(
     new Table({
-      width: { size: 10700, type: WidthType.DXA },
-      borders: {
-        top: CELL_BORDER,
-        bottom: NO_BORDER,
-        left: NO_BORDER,
-        right: NO_BORDER,
-        insideHorizontal: NO_BORDER,
-        insideVertical: NO_BORDER,
-      },
+      width: { size: usableWidth, type: WidthType.DXA },
+      columnWidths: [ftrW0, ftrW1],
+      layout: TableLayoutType.FIXED,
+      indent: { size: 0, type: WidthType.DXA },
+      margins: ZERO_TABLE_MARGINS,
+      borders: footerBorders,
       rows: [
         new TableRow({
           children: [
-            plainCell([bnPara(data.footerLeftText, { size: 18, spaceAfter: 0 })], 8000),
+            plainCell([bnPara(data.footerLeftText, { size: 18, spaceAfter: 0 })], ftrW0, footerCellBorders),
             plainCell(
               [bnPara('Page 1 of 2', { align: AlignmentType.RIGHT, size: 18, spaceAfter: 0 })],
-              2700
+              ftrW1,
+              footerCellBorders
             ),
           ],
         }),
@@ -911,10 +1016,15 @@ export async function exportTr21Docx(
   pushClauseParagraphs(data.page2Clauses, 45);
 
   // [P2-S2] Signature Block (2 Columns)
+  const [sigW0, sigW1] = scaleWidths([5350, 5350], usableWidth);
   docChildren.push(
     new Table({
-      width: { size: 10700, type: WidthType.DXA },
-      borders: NO_BORDERS,
+      width: { size: usableWidth, type: WidthType.DXA },
+      columnWidths: [sigW0, sigW1],
+      layout: TableLayoutType.FIXED,
+      indent: { size: 0, type: WidthType.DXA },
+      margins: ZERO_TABLE_MARGINS,
+      borders: NO_TABLE_BORDERS,
       rows: [
         new TableRow({
           children: [
@@ -950,7 +1060,7 @@ export async function exportTr21Docx(
                   spaceAfter: 40,
                 }),
               ],
-              5350
+              sigW0
             ),
             plainCell(
               [
@@ -985,7 +1095,7 @@ export async function exportTr21Docx(
                   spaceAfter: 40,
                 }),
               ],
-              5350
+              sigW1
             ),
           ],
         }),
@@ -995,154 +1105,89 @@ export async function exportTr21Docx(
 
   docChildren.push(bnPara('', { size: 12, spaceAfter: 60 }));
 
-  // [P2-S3] Side-by-side 2-Column Allocation & Expense Accounting Tables
-  const allocTable = new Table({
-    width: { size: 5150, type: WidthType.DXA },
-    rows: [
-      new TableRow({
-        children: [
-          borderedCell([bnPara('বরাদ্দের হিসাব', { bold: true, size: 19, spaceAfter: 0 })], {
-            width: 3750,
-          }),
-          borderedCell([bnPara('টাকা', { align: AlignmentType.CENTER, bold: true, size: 19, spaceAfter: 0 })], {
-            width: 1400,
-          }),
-        ],
-      }),
-      new TableRow({
-        children: [
-          borderedCell([bnPara('১। শেষ বিলের টাকার অংক', { size: 18, spaceAfter: 0 })], { width: 3750 }),
-          borderedCell(
-            [bnPara(data.allocationSummary.lastBillAmount.takaStr, { align: AlignmentType.RIGHT, size: 18, spaceAfter: 0 })],
-            { width: 1400 }
-          ),
-        ],
-      }),
-      new TableRow({
-        children: [
-          borderedCell(
-            [
-              bnPara(
-                `২। এ যাবত অতিরিক্ত বরাদ্দ (পত্র নং ${data.allocationSummary.additionalRefNo || '........'})`,
-                { size: 18, spaceAfter: 0 }
-              ),
-            ],
-            { width: 3750 }
-          ),
-          borderedCell(
-            [bnPara(data.allocationSummary.additionalAllocation.takaStr, { align: AlignmentType.RIGHT, size: 18, spaceAfter: 0 })],
-            { width: 1400 }
-          ),
-        ],
-      }),
-      new TableRow({
-        children: [
-          borderedCell(
-            [
-              bnPara(
-                `৩। এ যাবত যে অংকের বরাদ্দ কমানো হইয়াছে। (পত্র নং ${data.allocationSummary.reducedRefNo || '........'})`,
-                { size: 18, spaceAfter: 0 }
-              ),
-            ],
-            { width: 3750 }
-          ),
-          borderedCell(
-            [bnPara(data.allocationSummary.reducedAllocation.takaStr, { align: AlignmentType.RIGHT, size: 18, spaceAfter: 0 })],
-            { width: 1400 }
-          ),
-        ],
-      }),
-      new TableRow({
-        children: [
-          borderedCell([bnPara('৪। নীট মোট', { bold: true, size: 18, spaceAfter: 0 })], { width: 3750 }),
-          borderedCell(
-            [bnPara(data.allocationSummary.netTotalAllocation.takaStr, { align: AlignmentType.RIGHT, bold: true, size: 18, spaceAfter: 0 })],
-            { width: 1400 }
-          ),
-        ],
-      }),
-    ],
-  });
+  // [P2-S3] Side-by-side 2-Column Allocation & Expense Accounting Tables (flat 5-column table, no nested tables)
+  const [acLabelW, acAmtW, acGapW, exLabelW, exAmtW] = scaleWidths(
+    [3750, 1400, 400, 3750, 1400],
+    usableWidth
+  );
+  const gapCellBorders: Partial<ITableCellBorders> = {
+    top: NO_BORDER,
+    bottom: NO_BORDER,
+    left: CELL_BORDER,
+    right: CELL_BORDER,
+  };
+  const gapCell = () =>
+    new TableCell({
+      width: { size: acGapW, type: WidthType.DXA },
+      borders: gapCellBorders,
+      margins: ZERO_TABLE_MARGINS,
+      children: [bnPara('', { size: 12, spaceAfter: 0 })],
+    });
 
-  const expenseTable = new Table({
-    width: { size: 5150, type: WidthType.DXA },
-    rows: [
-      new TableRow({
-        children: [
-          borderedCell([bnPara('ব্যয়ের হিসাব', { bold: true, size: 19, spaceAfter: 0 })], {
-            width: 3750,
-          }),
-          borderedCell([bnPara('টাকা', { align: AlignmentType.CENTER, bold: true, size: 19, spaceAfter: 0 })], {
-            width: 1400,
-          }),
-        ],
-      }),
-      new TableRow({
-        children: [
-          borderedCell([bnPara('গত বিলের মোট জের (+)', { size: 18, spaceAfter: 0 })], { width: 3750 }),
-          borderedCell(
-            [bnPara(data.expenseSummary.previousTotal.takaStr, { align: AlignmentType.RIGHT, size: 18, spaceAfter: 0 })],
-            { width: 1400 }
-          ),
-        ],
-      }),
-      new TableRow({
-        children: [
-          borderedCell([bnPara('এই বিলের মোট (+)', { size: 18, spaceAfter: 0 })], { width: 3750 }),
-          borderedCell(
-            [bnPara(data.expenseSummary.currentBillTotal.takaStr, { align: AlignmentType.RIGHT, size: 18, spaceAfter: 0 })],
-            { width: 1400 }
-          ),
-        ],
-      }),
-      new TableRow({
-        children: [
-          borderedCell([bnPara('সংযুক্ত পূর্তকর্মের বিলের টাকা', { size: 18, spaceAfter: 0 })], {
-            width: 3750,
-          }),
-          borderedCell(
-            [bnPara(data.expenseSummary.attachedWorksAmount.takaStr, { align: AlignmentType.RIGHT, size: 18, spaceAfter: 0 })],
-            { width: 1400 }
-          ),
-        ],
-      }),
-      new TableRow({
-        children: [
-          borderedCell([bnPara('মোট (পরবর্তী বিলের জের টানিয়া)', { bold: true, size: 18, spaceAfter: 0 })], {
-            width: 3750,
-          }),
-          borderedCell(
-            [bnPara(data.expenseSummary.cumulativeTotal.takaStr, { align: AlignmentType.RIGHT, bold: true, size: 18, spaceAfter: 0 })],
-            { width: 1400 }
-          ),
-        ],
-      }),
-    ],
-  });
+  const p2AccountingRows: Array<{
+    leftLabel: Paragraph;
+    leftVal: Paragraph;
+    rightLabel: Paragraph;
+    rightVal: Paragraph;
+  }> = [
+    {
+      leftLabel: bnPara('বরাদ্দের হিসাব', { bold: true, size: 19, spaceAfter: 0 }),
+      leftVal: bnPara('টাকা', { align: AlignmentType.CENTER, bold: true, size: 19, spaceAfter: 0 }),
+      rightLabel: bnPara('ব্যয়ের হিসাব', { bold: true, size: 19, spaceAfter: 0 }),
+      rightVal: bnPara('টাকা', { align: AlignmentType.CENTER, bold: true, size: 19, spaceAfter: 0 }),
+    },
+    {
+      leftLabel: bnPara('১। শেষ বিলের টাকার অংক', { size: 18, spaceAfter: 0 }),
+      leftVal: bnPara(data.allocationSummary.lastBillAmount.takaStr, { align: AlignmentType.RIGHT, size: 18, spaceAfter: 0 }),
+      rightLabel: bnPara('গত বিলের মোট জের (+)', { size: 18, spaceAfter: 0 }),
+      rightVal: bnPara(data.expenseSummary.previousTotal.takaStr, { align: AlignmentType.RIGHT, size: 18, spaceAfter: 0 }),
+    },
+    {
+      leftLabel: bnPara(
+        `২। এ যাবত অতিরিক্ত বরাদ্দ (পত্র নং ${data.allocationSummary.additionalRefNo || '........'})`,
+        { size: 18, spaceAfter: 0 }
+      ),
+      leftVal: bnPara(data.allocationSummary.additionalAllocation.takaStr, { align: AlignmentType.RIGHT, size: 18, spaceAfter: 0 }),
+      rightLabel: bnPara('এই বিলের মোট (+)', { size: 18, spaceAfter: 0 }),
+      rightVal: bnPara(data.expenseSummary.currentBillTotal.takaStr, { align: AlignmentType.RIGHT, size: 18, spaceAfter: 0 }),
+    },
+    {
+      leftLabel: bnPara(
+        `৩। এ যাবত যে অংকের বরাদ্দ কমানো হইয়াছে। (পত্র নং ${data.allocationSummary.reducedRefNo || '........'})`,
+        { size: 18, spaceAfter: 0 }
+      ),
+      leftVal: bnPara(data.allocationSummary.reducedAllocation.takaStr, { align: AlignmentType.RIGHT, size: 18, spaceAfter: 0 }),
+      rightLabel: bnPara('সংযুক্ত পূর্তকর্মের বিলের টাকা', { size: 18, spaceAfter: 0 }),
+      rightVal: bnPara(data.expenseSummary.attachedWorksAmount.takaStr, { align: AlignmentType.RIGHT, size: 18, spaceAfter: 0 }),
+    },
+    {
+      leftLabel: bnPara('৪। নীট মোট', { bold: true, size: 18, spaceAfter: 0 }),
+      leftVal: bnPara(data.allocationSummary.netTotalAllocation.takaStr, { align: AlignmentType.RIGHT, bold: true, size: 18, spaceAfter: 0 }),
+      rightLabel: bnPara('মোট (পরবর্তী বিলের জের টানিয়া)', { bold: true, size: 18, spaceAfter: 0 }),
+      rightVal: bnPara(data.expenseSummary.cumulativeTotal.takaStr, { align: AlignmentType.RIGHT, bold: true, size: 18, spaceAfter: 0 }),
+    },
+  ];
 
   docChildren.push(
     new Table({
-      width: { size: 10700, type: WidthType.DXA },
-      borders: NO_BORDERS,
-      rows: [
-        new TableRow({
-          children: [
-            new TableCell({
-              width: { size: 5150, type: WidthType.DXA },
-              borders: NO_BORDERS,
-              margins: { top: 0, bottom: 0, left: 0, right: 0 },
-              children: [allocTable],
-            }),
-            plainCell([bnPara('', { spaceAfter: 0 })], 400),
-            new TableCell({
-              width: { size: 5150, type: WidthType.DXA },
-              borders: NO_BORDERS,
-              margins: { top: 0, bottom: 0, left: 0, right: 0 },
-              children: [expenseTable],
-            }),
-          ],
-        }),
-      ],
+      width: { size: usableWidth, type: WidthType.DXA },
+      columnWidths: [acLabelW, acAmtW, acGapW, exLabelW, exAmtW],
+      layout: TableLayoutType.FIXED,
+      indent: { size: 0, type: WidthType.DXA },
+      margins: ZERO_TABLE_MARGINS,
+      borders: NO_TABLE_BORDERS,
+      rows: p2AccountingRows.map(
+        (r) =>
+          new TableRow({
+            children: [
+              borderedCell([r.leftLabel], { width: acLabelW }),
+              borderedCell([r.leftVal], { width: acAmtW }),
+              gapCell(),
+              borderedCell([r.rightLabel], { width: exLabelW }),
+              borderedCell([r.rightVal], { width: exAmtW }),
+            ],
+          })
+      ),
     })
   );
 
@@ -1162,10 +1207,15 @@ export async function exportTr21Docx(
     )
   );
 
+  const [audW0, audW1, audW2] = scaleWidths([3550, 3550, 3600], usableWidth);
   docChildren.push(
     new Table({
-      width: { size: 10700, type: WidthType.DXA },
-      borders: NO_BORDERS,
+      width: { size: usableWidth, type: WidthType.DXA },
+      columnWidths: [audW0, audW1, audW2],
+      layout: TableLayoutType.FIXED,
+      indent: { size: 0, type: WidthType.DXA },
+      margins: ZERO_TABLE_MARGINS,
+      borders: NO_TABLE_BORDERS,
       rows: [
         new TableRow({
           children: [
@@ -1175,7 +1225,7 @@ export async function exportTr21Docx(
                 bnPara('নাম...................................', { size: 19, spaceAfter: 20 }),
                 bnPara('তাং ..................................', { size: 19, spaceAfter: 20 }),
               ],
-              3550
+              audW0
             ),
             plainCell(
               [
@@ -1184,7 +1234,7 @@ export async function exportTr21Docx(
                 bnPara('তাং...................................', { size: 19, spaceAfter: 20 }),
                 bnPara('চেক নং...............................', { size: 19, spaceAfter: 20 }),
               ],
-              3550
+              audW1
             ),
             plainCell(
               [
@@ -1194,7 +1244,7 @@ export async function exportTr21Docx(
                 bnPara('চেক প্রদানকারীর স্বাক্ষর...............', { size: 19, spaceAfter: 20 }),
                 bnPara('নাম...................................', { size: 19, spaceAfter: 20 }),
               ],
-              3600
+              audW2
             ),
           ],
         }),
@@ -1219,28 +1269,38 @@ export async function exportTr21Docx(
 
   docChildren.push(
     new Table({
-      width: { size: 10700, type: WidthType.DXA },
-      borders: {
-        top: CELL_BORDER,
-        bottom: NO_BORDER,
-        left: NO_BORDER,
-        right: NO_BORDER,
-        insideHorizontal: NO_BORDER,
-        insideVertical: NO_BORDER,
-      },
+      width: { size: usableWidth, type: WidthType.DXA },
+      columnWidths: [ftrW0, ftrW1],
+      layout: TableLayoutType.FIXED,
+      indent: { size: 0, type: WidthType.DXA },
+      margins: ZERO_TABLE_MARGINS,
+      borders: footerBorders,
       rows: [
         new TableRow({
           children: [
-            plainCell([bnPara(data.footerLeftText, { size: 18, spaceAfter: 0 })], 8000),
+            plainCell([bnPara(data.footerLeftText, { size: 18, spaceAfter: 0 })], ftrW0, footerCellBorders),
             plainCell(
               [bnPara('Page 2 of 2', { align: AlignmentType.RIGHT, size: 18, spaceAfter: 0 })],
-              2700
+              ftrW1,
+              footerCellBorders
             ),
           ],
         }),
       ],
     })
   );
+
+  const bodyChildren: Array<Paragraph | Table> = [];
+  for (const child of docChildren) {
+    if (
+      bodyChildren.length > 0 &&
+      child instanceof Table &&
+      bodyChildren[bodyChildren.length - 1] instanceof Table
+    ) {
+      bodyChildren.push(tableSeparatorPara(40));
+    }
+    bodyChildren.push(child);
+  }
 
   const doc = new Document({
     styles: {
@@ -1259,18 +1319,18 @@ export async function exportTr21Docx(
         properties: {
           page: {
             size: {
-              width: 11906, // A4 Portrait 210mm
-              height: 16838, // A4 Portrait 297mm
+              width: PAGE_WIDTH_DXA,
+              height: PAGE_HEIGHT_DXA,
             },
             margin: {
-              top: Math.round((data.margins?.top ?? DEFAULT_TR21_MARGINS.top) * 1440),
-              right: Math.round((data.margins?.right ?? DEFAULT_TR21_MARGINS.right) * 1440),
-              bottom: Math.round((data.margins?.bottom ?? DEFAULT_TR21_MARGINS.bottom) * 1440),
-              left: Math.round((data.margins?.left ?? DEFAULT_TR21_MARGINS.left) * 1440),
+              top: marginTopDxa,
+              right: marginRightDxa,
+              bottom: marginBottomDxa,
+              left: marginLeftDxa,
             },
           },
         },
-        children: docChildren,
+        children: bodyChildren,
       },
     ],
   });

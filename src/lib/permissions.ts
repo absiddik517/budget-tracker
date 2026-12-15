@@ -68,6 +68,14 @@ export function canApproveRejectCancelBill(roleOrCtx: Role | PermissionContext |
   return !ctx.isSuperAdmin && ctx.officeRole === 'ddo';
 }
 
+export function canCancelBill(
+  _roleOrCtx?: Role | PermissionContext | null,
+  isAuthenticated = true
+): boolean {
+  // Temporary: allow bill cancellation for every authenticated user
+  return isAuthenticated;
+}
+
 export function canEditDeleteApprovedSpending(roleOrCtx: Role | PermissionContext | null | undefined): boolean {
   return normalizeCtx(roleOrCtx).isSuperAdmin;
 }

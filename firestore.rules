@@ -10,41 +10,60 @@ service cloud.firestore {
       return /databases/$(database)/documents/users/$(uid);
     }
 
-    function userExists() {
-      return isSignedIn() && exists(userPath(request.auth.uid));
-    }
-
     function userData() {
       return get(userPath(request.auth.uid)).data;
     }
 
-    function isActiveUser() {
-      return userExists() && userData().get('status', null) == 'active';
+    function rawUserData() {
+      let path = userPath(request.auth.uid);
+      return isSignedIn() && exists(path) ? get(path).data : {};
     }
 
-    function isSuperAdmin() {
-      return isActiveUser()
+    function activeUserData() {
+      let u = rawUserData();
+      return u.get('status', null) == 'active' ? u : {};
+    }
+
+    function isActiveUser() {
+      return activeUserData().get('status', null) == 'active';
+    }
+
+    function isSuperAdminData(u) {
+      return u.get('status', null) == 'active'
         && (
-          userData().get('globalRole', null) == 'superAdmin'
-          || userData().get('role', null) == 'superAdmin'
+          u.get('globalRole', null) == 'superAdmin'
+          || u.get('role', null) == 'superAdmin'
         );
     }
 
-    function isOfficeMemberStrict(officeId) {
-      return isActiveUser()
-        && !isSuperAdmin()
+    function isOfficeMemberData(u, officeId) {
+      return u.get('status', null) == 'active'
+        && !isSuperAdminData(u)
         && officeId is string
-        && userData().get('access', null) is map
-        && officeId in userData().access;
+        && u.get('access', null) is map
+        && officeId in u.access;
+    }
+
+    function isOfficeDdoData(u, officeId) {
+      return isOfficeMemberData(u, officeId)
+        && u.access[officeId] == 'ddo';
+    }
+
+    function isSuperAdmin() {
+      return isSuperAdminData(activeUserData());
+    }
+
+    function isOfficeMemberStrict(officeId) {
+      return isOfficeMemberData(activeUserData(), officeId);
     }
 
     function isOfficeDdo(officeId) {
-      return isOfficeMemberStrict(officeId)
-        && userData().access[officeId] == 'ddo';
+      return isOfficeDdoData(activeUserData(), officeId);
     }
 
     function isOfficeMemberOrAdmin(officeId) {
-      return isSuperAdmin() || isOfficeMemberStrict(officeId);
+      let u = activeUserData();
+      return isSuperAdminData(u) || isOfficeMemberData(u, officeId);
     }
 
     function actorUid(val) {
@@ -65,10 +84,11 @@ service cloud.firestore {
     }
 
     function sharesAnyOfficeWith(targetUser) {
-      return isActiveUser()
+      let u = activeUserData();
+      return u.get('status', null) == 'active'
         && targetUser.get('officeIds', null) is list
-        && userData().get('officeIds', null) is list
-        && targetUser.officeIds.hasAny(userData().officeIds);
+        && u.get('officeIds', null) is list
+        && targetUser.officeIds.hasAny(u.officeIds);
     }
 
     // Offices collection (replaces settings/office)
@@ -308,17 +328,64 @@ service cloud.firestore {
       allow delete: if isSuperAdmin();
     }
 
+    function canUpdateFyCodeTotal() {
+      let u = activeUserData();
+      let officeId = resource.data.get('officeId', '');
+      let sameOffice = request.resource.data.get('officeId', '') == officeId;
+      return isSuperAdminData(u)
+        || (
+          sameOffice
+          && isOfficeMemberData(u, officeId)
+        )
+        || (
+          // Temporary: allow any authenticated user cancelling an approved bill to restore FY spent totals
+          isSignedIn()
+          && sameOffice
+          && request.resource.data.diff(resource.data).affectedKeys()
+               .hasOnly(['spent', 'approvedSpent', 'updatedAt', 'updatedBy'])
+          && request.resource.data.spent is number
+          && request.resource.data.spent >= 0
+          && request.resource.data.spent <= resource.data.get('spent', 0)
+          && request.resource.data.approvedSpent == request.resource.data.spent
+        );
+    }
+
     // Office-scoped Aggregated FY + Economic Code totals ({officeId}_{fy}_{code})
     match /fyCodeTotals/{totalId} {
       allow get: if isActiveUser() && (resource == null || isOfficeMemberOrAdmin(resource.data.get('officeId', null)));
       allow list: if isOfficeMemberOrAdmin(resource.data.officeId);
       allow create: if isSuperAdmin() || isOfficeMemberStrict(request.resource.data.officeId);
-      allow update: if isSuperAdmin()
-        || (
-          isOfficeMemberStrict(resource.data.officeId)
-          && request.resource.data.officeId == resource.data.officeId
-        );
+      allow update: if canUpdateFyCodeTotal();
       allow delete: if isSuperAdmin();
+    }
+
+    function canUpdateBudget() {
+      let u = activeUserData();
+      let officeId = resource.data.get('officeId', '');
+      let sameOffice = request.resource.data.get('officeId', '') == officeId;
+      let changed = request.resource.data.diff(resource.data).affectedKeys();
+      return isSuperAdminData(u)
+        || (
+          sameOffice
+          && isOfficeDdoData(u, officeId)
+          && changed.hasOnly(['spent', 'approvedSpent', 'pendingAmount', 'remaining', 'status', 'updatedAt', 'updatedBy'])
+        )
+        || (
+          sameOffice
+          && isOfficeMemberData(u, officeId)
+          && changed.hasOnly(['pendingAmount', 'remaining', 'updatedAt', 'updatedBy'])
+        )
+        || (
+          // Temporary: allow any authenticated user cancelling an approved bill to restore budget spent/remaining
+          isSignedIn()
+          && sameOffice
+          && changed.hasOnly(['spent', 'approvedSpent', 'remaining', 'updatedAt', 'updatedBy'])
+          && request.resource.data.spent is number
+          && request.resource.data.spent >= 0
+          && request.resource.data.spent <= resource.data.get('spent', 0)
+          && request.resource.data.approvedSpent == request.resource.data.spent
+          && request.resource.data.remaining is number
+        );
     }
 
     // Office-scoped Budgets (DDO creates/executes; Super Admin corrects)
@@ -327,19 +394,7 @@ service cloud.firestore {
       allow list: if isOfficeMemberOrAdmin(resource.data.officeId);
       allow create: if isOfficeDdo(request.resource.data.officeId)
         || isSuperAdmin();
-      allow update: if isSuperAdmin()
-        || (
-          isOfficeDdo(resource.data.officeId)
-          && request.resource.data.officeId == resource.data.officeId
-          && request.resource.data.diff(resource.data).affectedKeys()
-               .hasOnly(['spent', 'approvedSpent', 'pendingAmount', 'remaining', 'status', 'updatedAt', 'updatedBy'])
-        )
-        || (
-          isOfficeMemberStrict(resource.data.officeId)
-          && request.resource.data.officeId == resource.data.officeId
-          && request.resource.data.diff(resource.data).affectedKeys()
-               .hasOnly(['pendingAmount', 'remaining', 'updatedAt', 'updatedBy'])
-        );
+      allow update: if canUpdateBudget();
       allow delete: if isSuperAdmin();
     }
 
@@ -374,6 +429,62 @@ service cloud.firestore {
         );
     }
 
+    function canUpdateExpenseItem() {
+      let u = activeUserData();
+      let officeId = resource.data.get('officeId', '');
+      let sameOffice = request.resource.data.get('officeId', '') == officeId;
+      let changed = request.resource.data.diff(resource.data).affectedKeys();
+      return (
+          // Super Admin audited corrections (e.g. reverting billed item when soft-deleting bill)
+          sameOffice
+          && isSuperAdminData(u)
+        )
+        || (
+          // Link a 'listed' item to a newly drafted bill
+          sameOffice
+          && resource.data.status == 'listed'
+          && request.resource.data.status == 'billed'
+          && request.resource.data.billId is string
+          && changed.hasOnly(['status', 'billId', 'updatedAt', 'updatedBy'])
+          && isOfficeMemberData(u, officeId)
+        )
+        || (
+          // Return 'billed' item back to 'listed' on DDO reject/cancel or draft delete
+          sameOffice
+          && resource.data.status == 'billed'
+          && request.resource.data.status == 'listed'
+          && request.resource.data.billId == null
+          && changed.hasOnly(['status', 'billId', 'updatedAt', 'updatedBy'])
+          && isOfficeMemberData(u, officeId)
+        )
+        || (
+          // Temporary: allow any authenticated user cancelling an approved bill to return its billed items to listed
+          isSignedIn()
+          && sameOffice
+          && resource.data.status == 'billed'
+          && resource.data.billId is string
+          && request.resource.data.status == 'listed'
+          && request.resource.data.billId == null
+          && changed.hasOnly(['status', 'billId', 'updatedAt', 'updatedBy'])
+          && getAfter(/databases/$(database)/documents/bills/$(resource.data.billId)).data.status == 'cancelled'
+        )
+        || (
+          // Edit or soft-delete ONLY while status == 'listed'
+          sameOffice
+          && resource.data.status == 'listed'
+          && request.resource.data.status == 'listed'
+          && isOfficeMemberData(u, officeId)
+          && (isOfficeDdoData(u, officeId) || actorUid(resource.data.get('createdBy', null)) == request.auth.uid)
+          && (
+            (request.resource.data.deleted == false && isValidOptionalVoucherExpense(request.resource.data))
+            || (
+              request.resource.data.deleted == true
+              && changed.hasOnly(['deleted', 'updatedAt', 'updatedBy'])
+            )
+          )
+        );
+    }
+
     // Office-scoped Expense Items
     match /expenseItems/{itemId} {
       allow get: if isActiveUser() && (resource == null || isOfficeMemberOrAdmin(resource.data.get('officeId', null)));
@@ -388,52 +499,88 @@ service cloud.firestore {
         ))
         && isValidOptionalVoucherExpense(request.resource.data);
 
-      allow update: if (
-          // Super Admin audited corrections (e.g. reverting billed item when soft-deleting bill)
-          isSuperAdmin()
-          && request.resource.data.officeId == resource.data.officeId
-        )
-        || (
-          // Link a 'listed' item to a newly drafted bill
-          isOfficeMemberStrict(resource.data.officeId)
-          && request.resource.data.officeId == resource.data.officeId
-          && resource.data.status == 'listed'
-          && request.resource.data.status == 'billed'
-          && request.resource.data.billId is string
-          && request.resource.data.diff(resource.data).affectedKeys()
-               .hasOnly(['status', 'billId', 'updatedAt', 'updatedBy'])
-        )
-        || (
-          // Return 'billed' item back to 'listed' on DDO reject/cancel or draft delete
-          isOfficeMemberStrict(resource.data.officeId)
-          && request.resource.data.officeId == resource.data.officeId
-          && resource.data.status == 'billed'
-          && request.resource.data.status == 'listed'
-          && request.resource.data.billId == null
-          && request.resource.data.diff(resource.data).affectedKeys()
-               .hasOnly(['status', 'billId', 'updatedAt', 'updatedBy'])
-        )
-        || (
-          // Edit or soft-delete ONLY while status == 'listed'
-          isOfficeMemberStrict(resource.data.officeId)
-          && request.resource.data.officeId == resource.data.officeId
-          && resource.data.status == 'listed'
-          && request.resource.data.status == 'listed'
-          && (isOfficeDdo(resource.data.officeId) || actorUid(resource.data.get('createdBy', null)) == request.auth.uid)
-          && (
-            (request.resource.data.deleted == false && isValidOptionalVoucherExpense(request.resource.data))
-            || (
-              request.resource.data.deleted == true
-              && request.resource.data.diff(resource.data).affectedKeys()
-                   .hasOnly(['deleted', 'updatedAt', 'updatedBy'])
-            )
-          )
-        );
+      allow update: if canUpdateExpenseItem();
 
       allow delete: if isSuperAdmin();
     }
 
-    // Office-scoped Bills - DDO-only for Approve / Reject / Cancel; Super Admin for audited corrections
+    function canUpdateBill() {
+      let u = activeUserData();
+      let officeId = resource.data.get('officeId', '');
+      let sameOffice = request.resource.data.get('officeId', '') == officeId;
+      let changed = request.resource.data.diff(resource.data).affectedKeys();
+      return (
+          // Super Admin audited corrections on approved/locked records
+          sameOffice
+          && isSuperAdminData(u)
+        )
+        || (
+          // Office DDO can soft-delete draft, rejected, or cancelled bills in their office
+          sameOffice
+          && resource.data.status in ['draft', 'rejected', 'cancelled']
+          && resource.data.get('deleted', false) == false
+          && request.resource.data.deleted == true
+          && changed.hasOnly(['deleted', 'updatedAt', 'updatedBy'])
+          && isOfficeDdoData(u, officeId)
+        )
+        || (
+          // Creator or DDO in that office can edit/submit/soft-delete ONLY while draft
+          sameOffice
+          && resource.data.status == 'draft'
+          && isOfficeMemberData(u, officeId)
+          && (actorUid(resource.data.get('createdBy', null)) == request.auth.uid || isOfficeDdoData(u, officeId))
+          && (
+            (request.resource.data.status in ['draft', 'submitted'] && request.resource.data.deleted == false)
+            || (
+              request.resource.data.deleted == true
+              && changed.hasOnly(['deleted', 'updatedAt', 'updatedBy'])
+            )
+          )
+        )
+        || (
+          // Bill creator can soft-delete their own rejected bill
+          sameOffice
+          && resource.data.status == 'rejected'
+          && resource.data.get('deleted', false) == false
+          && actorUid(resource.data.get('createdBy', null)) == request.auth.uid
+          && request.resource.data.deleted == true
+          && changed.hasOnly(['deleted', 'updatedAt', 'updatedBy'])
+          && isOfficeMemberData(u, officeId)
+        )
+        || (
+          // Strictly office DDO ONLY: Approve submitted bill
+          sameOffice
+          && resource.data.status == 'submitted'
+          && request.resource.data.status == 'approved'
+          && request.resource.data.deleted == false
+          && isOfficeDdoData(u, officeId)
+        )
+        || (
+          // Strictly office DDO ONLY: Reject submitted bill with reason
+          sameOffice
+          && resource.data.status == 'submitted'
+          && request.resource.data.status == 'rejected'
+          && request.resource.data.rejectReason is string
+          && request.resource.data.rejectReason.size() > 0
+          && request.resource.data.deleted == false
+          && isOfficeDdoData(u, officeId)
+        )
+        || (
+          // Temporary: allow any authenticated user to cancel an approved bill with reason
+          isSignedIn()
+          && sameOffice
+          && resource.data.status == 'approved'
+          && resource.data.get('deleted', false) == false
+          && request.resource.data.status == 'cancelled'
+          && request.resource.data.cancelReason is string
+          && request.resource.data.cancelReason.size() > 0
+          && request.resource.data.cancelReason.size() <= 1000
+          && request.resource.data.deleted == false
+          && changed.hasOnly(['status', 'cancelledBy', 'cancelledAt', 'cancelReason', 'deleted', 'updatedAt', 'updatedBy'])
+        );
+    }
+
+    // Office-scoped Bills - DDO-only for Approve / Reject; Super Admin for audited corrections
     match /bills/{billId} {
       allow get: if isActiveUser() && (resource == null || isOfficeMemberOrAdmin(resource.data.get('officeId', null)));
       allow list: if isOfficeMemberOrAdmin(resource.data.officeId);
@@ -446,75 +593,7 @@ service cloud.firestore {
           && request.resource.data.deleted == false
         );
 
-      allow update: if (
-          // Super Admin audited corrections on approved/locked records
-          isSuperAdmin()
-          && request.resource.data.officeId == resource.data.officeId
-        )
-        || (
-          // Office DDO can soft-delete draft, rejected, or cancelled bills in their office
-          isOfficeDdo(resource.data.officeId)
-          && request.resource.data.officeId == resource.data.officeId
-          && resource.data.status in ['draft', 'rejected', 'cancelled']
-          && resource.data.get('deleted', false) == false
-          && request.resource.data.deleted == true
-          && request.resource.data.diff(resource.data).affectedKeys()
-               .hasOnly(['deleted', 'updatedAt', 'updatedBy'])
-        )
-        || (
-          // Creator or DDO in that office can edit/submit/soft-delete ONLY while draft
-          isOfficeMemberStrict(resource.data.officeId)
-          && request.resource.data.officeId == resource.data.officeId
-          && resource.data.status == 'draft'
-          && (actorUid(resource.data.get('createdBy', null)) == request.auth.uid || isOfficeDdo(resource.data.officeId))
-          && (
-            (request.resource.data.status in ['draft', 'submitted'] && request.resource.data.deleted == false)
-            || (
-              request.resource.data.deleted == true
-              && request.resource.data.diff(resource.data).affectedKeys()
-                   .hasOnly(['deleted', 'updatedAt', 'updatedBy'])
-            )
-          )
-        )
-        || (
-          // Bill creator can soft-delete their own rejected bill
-          isOfficeMemberStrict(resource.data.officeId)
-          && request.resource.data.officeId == resource.data.officeId
-          && resource.data.status == 'rejected'
-          && resource.data.get('deleted', false) == false
-          && actorUid(resource.data.get('createdBy', null)) == request.auth.uid
-          && request.resource.data.deleted == true
-          && request.resource.data.diff(resource.data).affectedKeys()
-               .hasOnly(['deleted', 'updatedAt', 'updatedBy'])
-        )
-        || (
-          // Strictly office DDO ONLY: Approve submitted bill
-          isOfficeDdo(resource.data.officeId)
-          && request.resource.data.officeId == resource.data.officeId
-          && resource.data.status == 'submitted'
-          && request.resource.data.status == 'approved'
-          && request.resource.data.deleted == false
-        )
-        || (
-          // Strictly office DDO ONLY: Reject submitted bill with reason
-          isOfficeDdo(resource.data.officeId)
-          && request.resource.data.officeId == resource.data.officeId
-          && resource.data.status == 'submitted'
-          && request.resource.data.status == 'rejected'
-          && request.resource.data.rejectReason is string
-          && request.resource.data.rejectReason.size() > 0
-          && request.resource.data.deleted == false
-        )
-        || (
-          // Strictly office DDO ONLY: Cancel approved bill with reason
-          isOfficeDdo(resource.data.officeId)
-          && request.resource.data.officeId == resource.data.officeId
-          && resource.data.status == 'approved'
-          && request.resource.data.status == 'cancelled'
-          && request.resource.data.cancelReason is string
-          && request.resource.data.cancelReason.size() > 0
-          && request.resource.data.deleted == false
-        );
+      allow update: if canUpdateBill();
 
       allow delete: if isSuperAdmin();
     }

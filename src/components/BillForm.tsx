@@ -361,6 +361,8 @@ function SectionP1CodeAndVoucher({ data, guided }: { data: Tr21FormData; guided:
                     style={{
                       width: '20px',
                       height: '20px',
+                      boxSizing: 'border-box',
+                      backgroundColor: '#ffffff',
                       display: 'inline-flex',
                       alignItems: 'center',
                       justifyContent: 'center',
@@ -567,7 +569,6 @@ function SectionP1MainTable({
           </td>
           <td
             style={{
-              borderTop: '1px solid #000000',
               borderBottom: 'none',
               padding: '7px 8px 14px 8px',
               textAlign: 'justify',
@@ -578,14 +579,12 @@ function SectionP1MainTable({
           </td>
           <td
             style={{
-              borderTop: '1px solid #000000',
               borderBottom: 'none',
               padding: '7px 8px 2px 6px',
             }}
           />
           <td
             style={{
-              borderTop: '1px solid #000000',
               borderBottom: 'none',
               padding: '7px 4px 2px 4px',
             }}
@@ -600,7 +599,6 @@ function SectionP1MainTable({
               <tr key={idx}>
                 <td
                   style={{
-                    borderTop: 'none',
                     borderBottom: isLastItem ? '1px solid #000000' : 'none',
                     padding: isLastItem ? '2px 8px 16px 8px' : '2px 8px',
                     verticalAlign: 'top',
@@ -634,7 +632,6 @@ function SectionP1MainTable({
                 </td>
                 <td
                   style={{
-                    borderTop: 'none',
                     borderBottom: isLastItem ? '1px solid #000000' : 'none',
                     padding: isLastItem ? '2px 8px 16px 6px' : '2px 8px 2px 6px',
                     textAlign: 'right',
@@ -646,7 +643,6 @@ function SectionP1MainTable({
                 </td>
                 <td
                   style={{
-                    borderTop: 'none',
                     borderBottom: isLastItem ? '1px solid #000000' : 'none',
                     padding: isLastItem ? '2px 4px 16px 4px' : '2px 4px',
                     textAlign: 'center',
@@ -663,7 +659,6 @@ function SectionP1MainTable({
           <tr>
             <td
               style={{
-                borderTop: 'none',
                 borderBottom: supplierLine ? 'none' : '1px solid #000000',
                 padding: supplierLine ? '2px 8px' : '2px 8px 16px 8px',
                 verticalAlign: 'top',
@@ -695,7 +690,6 @@ function SectionP1MainTable({
             </td>
             <td
               style={{
-                borderTop: 'none',
                 borderBottom: supplierLine ? 'none' : '1px solid #000000',
                 padding: supplierLine ? '2px 8px 2px 6px' : '2px 8px 16px 6px',
                 textAlign: 'right',
@@ -706,7 +700,6 @@ function SectionP1MainTable({
             </td>
             <td
               style={{
-                borderTop: 'none',
                 borderBottom: supplierLine ? 'none' : '1px solid #000000',
                 padding: supplierLine ? '2px 4px' : '2px 4px 16px 4px',
                 textAlign: 'center',
@@ -721,7 +714,6 @@ function SectionP1MainTable({
           <tr>
             <td
               style={{
-                borderTop: 'none',
                 borderBottom: '1px solid #000000',
                 padding: '4px 8px 12px 8px',
                 fontSize: fs(10.2, data.fontSize),
@@ -729,8 +721,8 @@ function SectionP1MainTable({
             >
               {supplierLine}
             </td>
-            <td style={{ borderTop: 'none', borderBottom: '1px solid #000000' }} />
-            <td style={{ borderTop: 'none', borderBottom: '1px solid #000000' }} />
+            <td style={{ borderBottom: '1px solid #000000' }} />
+            <td style={{ borderBottom: '1px solid #000000' }} />
           </tr>
         )}
 

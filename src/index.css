@@ -307,13 +307,19 @@ body {
 
 .tr21-table {
   width: 100%;
-  border-collapse: collapse;
+  border-collapse: separate;
+  border-spacing: 0;
   table-layout: fixed;
+  border-top: 1px solid #000000;
+  border-left: 1px solid #000000;
 }
 
 .tr21-table th,
 .tr21-table td {
-  border: 1px solid #000000;
+  border-top: none;
+  border-left: none;
+  border-right: 1px solid #000000;
+  border-bottom: 1px solid #000000;
   color: #000000;
   vertical-align: top;
 }
@@ -372,11 +378,18 @@ body {
 
   body.tr21-printing .tr21-table {
     width: 100% !important;
+    border-collapse: separate !important;
+    border-spacing: 0 !important;
+    border-top: 1px solid #000000 !important;
+    border-left: 1px solid #000000 !important;
   }
 
   body.tr21-printing .tr21-table th,
   body.tr21-printing .tr21-table td {
-    border: 1px solid #000000 !important;
+    border-top: none !important;
+    border-left: none !important;
+    border-right: 1px solid #000000 !important;
+    border-bottom-color: #000000 !important;
     color: #000000 !important;
   }
 }

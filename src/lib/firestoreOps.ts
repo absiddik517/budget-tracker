@@ -1632,8 +1632,14 @@ export async function deleteSubmittedBillTx(
   const preBill = preBillSnap.data() as Omit<BillDoc, 'id'>;
   const officeId = preBill.officeId || '';
 
-  const budgetRefs = (preBill.pendingSlices || []).map((sl) => doc(db, 'budgets', sl.budgetId));
-  const itemRefs = (preBill.itemIds || []).map((id) => doc(db, 'expenseItems', id));
+  const uniqueBudgetIds = Array.from(
+    new Set((preBill.pendingSlices || []).map((sl) => sl.budgetId).filter(Boolean))
+  );
+  const uniqueItemIds = Array.from(
+    new Set((preBill.itemIds || []).filter((id): id is string => Boolean(id && id.trim())))
+  );
+  const budgetRefs = uniqueBudgetIds.map((id) => doc(db, 'budgets', id));
+  const itemRefs = uniqueItemIds.map((id) => doc(db, 'expenseItems', id));
   const fyTotalRef = doc(
     db,
     'fyCodeTotals',
@@ -1662,7 +1668,8 @@ export async function deleteSubmittedBillTx(
 
     const sliceMap = new Map<string, number>();
     for (const sl of before.pendingSlices || []) {
-      sliceMap.set(sl.budgetId, (sliceMap.get(sl.budgetId) || 0) + sl.amount);
+      if (!sl.budgetId) continue;
+      sliceMap.set(sl.budgetId, (sliceMap.get(sl.budgetId) || 0) + (sl.amount || 0));
     }
 
     for (const bSnap of budgetSnaps) {
@@ -1671,7 +1678,7 @@ export async function deleteSubmittedBillTx(
       const release = sliceMap.get(bSnap.id) || 0;
       if (release <= 0) continue;
       const newPending = Math.max(0, (b.pendingAmount || 0) - release);
-      const newRemaining = b.allocated - b.spent - newPending;
+      const newRemaining = (b.allocated || 0) - (b.spent || 0) - newPending;
       tx.update(bSnap.ref, {
         pendingAmount: newPending,
         remaining: newRemaining,
@@ -1683,7 +1690,7 @@ export async function deleteSubmittedBillTx(
     if (fyTotalSnap.exists()) {
       const f = fyTotalSnap.data() as Omit<FyCodeTotalDoc, 'id'>;
       tx.update(fyTotalRef, {
-        pendingAmount: Math.max(0, (f.pendingAmount || 0) - before.grossAmount),
+        pendingAmount: Math.max(0, (f.pendingAmount || 0) - (before.grossAmount || 0)),
         updatedAt: serverTimestamp(),
         updatedBy: actorPayload,
       });
@@ -1694,6 +1701,9 @@ export async function deleteSubmittedBillTx(
       const itemData = itemSnap.data();
       if (itemData?.deleted) continue;
       if (itemData?.status !== 'billed' || (itemData?.billId && itemData.billId !== billId)) {
+        continue;
+      }
+      if (officeId && itemData?.officeId && itemData.officeId !== officeId) {
         continue;
       }
       tx.update(itemSnap.ref, {
@@ -1995,6 +2005,7 @@ export async function submitBillTx(
       submittedBy: actorPayload,
       rejectReason: null,
       pendingSlices,
+      deleted: false,
       updatedAt: serverTimestamp(),
       updatedBy: actorPayload,
     };
@@ -2053,7 +2064,7 @@ export async function approveBillTx(billId: string, actor: AuditActor): Promise<
     }
   }
   for (const sl of preBill.pendingSlices || []) {
-    if (!budgetRefMap.has(sl.budgetId)) {
+    if (sl.budgetId && !budgetRefMap.has(sl.budgetId)) {
       budgetRefMap.set(sl.budgetId, doc(db, 'budgets', sl.budgetId));
     }
   }
@@ -2224,6 +2235,7 @@ export async function approveBillTx(billId: string, actor: AuditActor): Promise<
       approvedAt: serverTimestamp(),
       pendingSlices: [],
       budgetDeductions,
+      deleted: false,
       updatedAt: serverTimestamp(),
       updatedBy: actorPayload,
     };
@@ -2258,8 +2270,14 @@ export async function rejectBillTx(
   const preBill = preBillSnap.data() as Omit<BillDoc, 'id'>;
   const officeId = preBill.officeId || '';
 
-  const budgetRefs = (preBill.pendingSlices || []).map((sl) => doc(db, 'budgets', sl.budgetId));
-  const itemRefs = (preBill.itemIds || []).map((id) => doc(db, 'expenseItems', id));
+  const uniqueBudgetIds = Array.from(
+    new Set((preBill.pendingSlices || []).map((sl) => sl.budgetId).filter(Boolean))
+  );
+  const uniqueItemIds = Array.from(
+    new Set((preBill.itemIds || []).filter((id): id is string => Boolean(id && id.trim())))
+  );
+  const budgetRefs = uniqueBudgetIds.map((id) => doc(db, 'budgets', id));
+  const itemRefs = uniqueItemIds.map((id) => doc(db, 'expenseItems', id));
   const fyTotalRef = doc(
     db,
     'fyCodeTotals',
@@ -2288,15 +2306,17 @@ export async function rejectBillTx(
 
     const sliceMap = new Map<string, number>();
     for (const sl of before.pendingSlices || []) {
-      sliceMap.set(sl.budgetId, (sliceMap.get(sl.budgetId) || 0) + sl.amount);
+      if (!sl.budgetId) continue;
+      sliceMap.set(sl.budgetId, (sliceMap.get(sl.budgetId) || 0) + (sl.amount || 0));
     }
 
     for (const bSnap of budgetSnaps) {
       if (!bSnap.exists()) continue;
       const b = bSnap.data() as Omit<BudgetDoc, 'id'>;
       const release = sliceMap.get(bSnap.id) || 0;
+      if (release <= 0) continue;
       const newPending = Math.max(0, (b.pendingAmount || 0) - release);
-      const newRemaining = b.allocated - b.spent - newPending;
+      const newRemaining = (b.allocated || 0) - (b.spent || 0) - newPending;
       tx.update(bSnap.ref, {
         pendingAmount: newPending,
         remaining: newRemaining,
@@ -2308,14 +2328,22 @@ export async function rejectBillTx(
     if (fyTotalSnap.exists()) {
       const f = fyTotalSnap.data() as Omit<FyCodeTotalDoc, 'id'>;
       tx.update(fyTotalRef, {
-        pendingAmount: Math.max(0, (f.pendingAmount || 0) - before.grossAmount),
+        pendingAmount: Math.max(0, (f.pendingAmount || 0) - (before.grossAmount || 0)),
         updatedAt: serverTimestamp(),
         updatedBy: actorPayload,
       });
     }
 
     for (const itemSnap of itemSnaps) {
-      if (!itemSnap.exists() || itemSnap.data()?.deleted) continue;
+      if (!itemSnap.exists()) continue;
+      const itemData = itemSnap.data();
+      if (itemData?.deleted) continue;
+      if (itemData?.status !== 'billed' || (itemData?.billId && itemData.billId !== billId)) {
+        continue;
+      }
+      if (officeId && itemData?.officeId && itemData.officeId !== officeId) {
+        continue;
+      }
       tx.update(itemSnap.ref, {
         status: 'listed',
         billId: null,
@@ -2330,6 +2358,7 @@ export async function rejectBillTx(
       rejectedAt: serverTimestamp(),
       rejectReason: reason,
       pendingSlices: [],
+      deleted: false,
       updatedAt: serverTimestamp(),
       updatedBy: actorPayload,
     };
@@ -2364,8 +2393,11 @@ export async function cancelApprovedBillTx(
   const preBill = preBillSnap.data() as Omit<BillDoc, 'id'>;
   const officeId = preBill.officeId || '';
 
-  let budgetRefs: DocumentReference[] = (preBill.budgetDeductions || []).map((d) =>
-    doc(db, 'budgets', d.budgetId)
+  const uniqueDeductionBudgetIds = Array.from(
+    new Set((preBill.budgetDeductions || []).map((d) => d.budgetId).filter(Boolean))
+  );
+  let budgetRefs: DocumentReference[] = uniqueDeductionBudgetIds.map((id) =>
+    doc(db, 'budgets', id)
   );
   if (budgetRefs.length === 0) {
     const q = officeId
@@ -2380,7 +2412,10 @@ export async function cancelApprovedBillTx(
       .filter((d) => !d.data().deleted && d.data().economicCode === preBill.economicCode)
       .map((d) => d.ref);
   }
-  const itemRefs = (preBill.itemIds || []).map((id) => doc(db, 'expenseItems', id));
+  const uniqueItemIds = Array.from(
+    new Set((preBill.itemIds || []).filter((id): id is string => Boolean(id && id.trim())))
+  );
+  const itemRefs = uniqueItemIds.map((id) => doc(db, 'expenseItems', id));
   const fyTotalRef = doc(
     db,
     'fyCodeTotals',
@@ -2410,15 +2445,17 @@ export async function cancelApprovedBillTx(
     if (before.budgetDeductions && before.budgetDeductions.length > 0) {
       const dedMap = new Map<string, number>();
       for (const sl of before.budgetDeductions) {
-        dedMap.set(sl.budgetId, (dedMap.get(sl.budgetId) || 0) + sl.amount);
+        if (!sl.budgetId) continue;
+        dedMap.set(sl.budgetId, (dedMap.get(sl.budgetId) || 0) + (sl.amount || 0));
       }
       for (const bSnap of budgetSnaps) {
         if (!bSnap.exists()) continue;
         const b = bSnap.data() as Omit<BudgetDoc, 'id'>;
         const restore = dedMap.get(bSnap.id) || 0;
-        const newSpent = Math.max(0, b.spent - restore);
+        if (restore <= 0) continue;
+        const newSpent = Math.max(0, (b.spent || 0) - restore);
         const pending = Math.max(0, b.pendingAmount || 0);
-        const newRemaining = b.allocated - newSpent - pending;
+        const newRemaining = (b.allocated || 0) - newSpent - pending;
         tx.update(bSnap.ref, {
           spent: newSpent,
           approvedSpent: newSpent,
@@ -2428,18 +2465,18 @@ export async function cancelApprovedBillTx(
         });
       }
     } else {
-      let toRestore = before.grossAmount;
+      let toRestore = before.grossAmount || 0;
       for (const bSnap of budgetSnaps) {
         if (!bSnap.exists() || toRestore <= 0) continue;
         const b = bSnap.data() as Omit<BudgetDoc, 'id'>;
-        const take = Math.min(toRestore, Math.max(0, b.spent));
+        const take = Math.min(toRestore, Math.max(0, b.spent || 0));
         if (take > 0) {
-          const newSpent = b.spent - take;
+          const newSpent = (b.spent || 0) - take;
           const pending = Math.max(0, b.pendingAmount || 0);
           tx.update(bSnap.ref, {
             spent: newSpent,
             approvedSpent: newSpent,
-            remaining: b.allocated - newSpent - pending,
+            remaining: (b.allocated || 0) - newSpent - pending,
             updatedAt: serverTimestamp(),
             updatedBy: actorPayload,
           });
@@ -2450,7 +2487,7 @@ export async function cancelApprovedBillTx(
 
     if (fyTotalSnap.exists()) {
       const f = fyTotalSnap.data() as Omit<FyCodeTotalDoc, 'id'>;
-      const newFySpent = Math.max(0, (f.spent || 0) - before.grossAmount);
+      const newFySpent = Math.max(0, (f.spent || 0) - (before.grossAmount || 0));
       tx.update(fyTotalRef, {
         spent: newFySpent,
         approvedSpent: newFySpent,
@@ -2460,7 +2497,15 @@ export async function cancelApprovedBillTx(
     }
 
     for (const itemSnap of itemSnaps) {
-      if (!itemSnap.exists() || itemSnap.data()?.deleted) continue;
+      if (!itemSnap.exists()) continue;
+      const itemData = itemSnap.data();
+      if (itemData?.deleted) continue;
+      if (itemData?.status !== 'billed' || (itemData?.billId && itemData.billId !== billId)) {
+        continue;
+      }
+      if (officeId && itemData?.officeId && itemData.officeId !== officeId) {
+        continue;
+      }
       tx.update(itemSnap.ref, {
         status: 'listed',
         billId: null,
@@ -2474,6 +2519,7 @@ export async function cancelApprovedBillTx(
       cancelledBy: actorPayload,
       cancelledAt: serverTimestamp(),
       cancelReason: reason,
+      deleted: false,
       updatedAt: serverTimestamp(),
       updatedBy: actorPayload,
     };
@@ -2708,8 +2754,11 @@ export async function softDeleteApprovedBillTx(
   const preBill = preBillSnap.data() as Omit<BillDoc, 'id'>;
   const officeId = preBill.officeId || '';
 
-  let budgetRefs: DocumentReference[] = (preBill.budgetDeductions || []).map((d) =>
-    doc(db, 'budgets', d.budgetId)
+  const uniqueDeductionBudgetIds = Array.from(
+    new Set((preBill.budgetDeductions || []).map((d) => d.budgetId).filter(Boolean))
+  );
+  let budgetRefs: DocumentReference[] = uniqueDeductionBudgetIds.map((id) =>
+    doc(db, 'budgets', id)
   );
   if (budgetRefs.length === 0) {
     const q = officeId
@@ -2724,7 +2773,10 @@ export async function softDeleteApprovedBillTx(
       .filter((d) => !d.data().deleted && d.data().economicCode === preBill.economicCode)
       .map((d) => d.ref);
   }
-  const itemRefs = (preBill.itemIds || []).map((id) => doc(db, 'expenseItems', id));
+  const uniqueItemIds = Array.from(
+    new Set((preBill.itemIds || []).filter((id): id is string => Boolean(id && id.trim())))
+  );
+  const itemRefs = uniqueItemIds.map((id) => doc(db, 'expenseItems', id));
   const fyTotalRef = doc(
     db,
     'fyCodeTotals',
